@@ -1,0 +1,12 @@
+# Risk-Ume
+
+A recruiter tool that compares resume claims with evidence. It never rejects anyone automatically.
+
+## Run it
+Needs Node 20 or newer.
+
+1. `npm install`
+2. Copy `.env.example` to `.env.local` and fill it in. Never commit `.env.local`.
+3. `npm run dev`, then open http://localhost:3000
+
+Checks: `npm test`, `npm run lint`, `npm run build`
