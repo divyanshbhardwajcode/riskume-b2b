@@ -19,6 +19,8 @@ vi.mock('../src/lib/supabase', () => ({
 }));
 
 let requests: string[] = [];
+let failure: string | null = null; // next change request fails with this message
+let offline = false;
 let role: 'owner' | 'recruiter' | null = 'owner';
 let pending: { id: string; organisation: string }[] = [];
 const members = [
@@ -27,7 +29,7 @@ const members = [
 ];
 
 beforeEach(() => {
-  requests = []; role = 'owner'; pending = [];
+  requests = []; role = 'owner'; pending = []; failure = null; offline = false;
   auth.session = { access_token: 't' }; auth.silent = false;
   auth.signUp.mockResolvedValue({ data: { session: null }, error: null });
   auth.signInWithPassword.mockResolvedValue({ data: {}, error: { message: 'Invalid login credentials' } });
@@ -35,6 +37,8 @@ beforeEach(() => {
   vi.stubGlobal('confirm', () => true);
   vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
     requests.push(`${init.method ?? 'GET'} ${url} ${init.body ?? ''}`.trim());
+    if (offline) throw new Error('network');
+    if (failure && (init.method ?? 'GET') !== 'GET') return new Response(JSON.stringify({ error: failure }), { status: 400 });
     const body = url === '/api/me'
       ? { userId: 'u1', invitations: pending, sent: role === 'owner' ? [{ id: 'i1', email: 'new@a.co' }] : [],
           membership: role && { name: 'Olive', role, organisations: { name: 'Acme' } } }
@@ -61,25 +65,85 @@ test('signed out: log in shows errors and sign up asks to confirm email', async 
   expect(requests).toEqual([]);
 });
 
-test('owner: every action calls the same endpoint as before', async () => {
+const open = async (path: string, heading: string) => {
+  window.history.replaceState(null, '', path);
   render(<App />);
-  await screen.findByText('Signed in as Olive, owner at Acme.');
-  await screen.findByText(/Ray \(r@a.co\)/);
+  await screen.findByRole('heading', { name: heading, level: 1 });
+};
+const button = (name: string) => screen.queryByRole('button', { name }) as HTMLButtonElement | null;
+
+test('team, owner: transfer, remove, revoke and invite keep their API calls', async () => {
+  await open('/team', 'Team');
   click('Make owner'); await sent('POST /api/organisation/transfer {"userId":"u2"}');
+  await screen.findByText('r@a.co is now the owner.');
   click('Remove'); await sent('DELETE /api/organisation/members/u2');
+  await waitFor(() => expect(button('Revoke')!.disabled).toBe(false));
   click('Revoke'); await sent('DELETE /api/organisation/invitations/i1');
+  await screen.findByText('Invitation revoked.');
   fill(/Invite a recruiter/, 'x@y.co'); click('Save invitation'); await sent('POST /api/organisation/invitations {"email":"x@y.co"}');
-  fill(/Rename organisation/, 'New'); click('Rename'); await sent('PATCH /api/organisation {"name":"New"}');
-  fill(/To close/, 'Acme'); click('Close organisation permanently'); await sent('POST /api/organisation/close {"confirmName":"Acme"}');
+});
+
+test('team: cancelling a confirmation sends nothing', async () => {
+  vi.stubGlobal('confirm', () => false);
+  await open('/team', 'Team');
+  click('Make owner'); click('Remove'); click('Revoke');
+  expect(requests.filter((r) => !r.startsWith('GET'))).toEqual([]);
+});
+
+test('team: a failed invitation shows the reason and keeps the input', async () => {
+  await open('/team', 'Team');
+  failure = 'That person is already a member';
+  fill(/Invite a recruiter/, 'r@a.co'); click('Save invitation');
+  expect((await screen.findByRole('alert')).textContent).toBe(failure);
+  expect((screen.getByLabelText(/Invite a recruiter/) as HTMLInputElement).value).toBe('r@a.co');
+});
+
+test('team and settings, recruiter: no owner actions', async () => {
+  role = 'recruiter';
+  await open('/team', 'Team');
+  for (const name of ['Make owner', 'Remove', 'Revoke', 'Save invitation']) expect(button(name)).toBeNull();
+  cleanup();
+  await open('/settings', 'Settings');
+  for (const name of ['Rename', 'Close organisation permanently']) expect(button(name)).toBeNull();
+  expect(screen.queryByText('Danger zone')).toBeNull();
+});
+
+test('team, recruiter: leaving calls the API and returns to the workspace', async () => {
+  role = 'recruiter';
+  await open('/team', 'Team');
+  click('Leave organisation'); await sent('POST /api/organisation/leave');
+  await waitFor(() => expect(window.location.pathname).toBe('/'));
+  await screen.findByText('You left the organisation.');
+});
+
+test('settings, owner: rename, and closure needs the exact name', async () => {
+  await open('/settings', 'Settings');
+  fill(/Organisation name/, 'New'); click('Rename'); await sent('PATCH /api/organisation {"name":"New"}');
+  await screen.findByText('Organisation renamed.');
+  fill(/to confirm/, 'acme'); expect(button('Close organisation permanently')!.disabled).toBe(true);
+  fill(/to confirm/, 'Acme'); click('Close organisation permanently');
+  await sent('POST /api/organisation/close {"confirmName":"Acme"}');
+  await waitFor(() => expect(window.location.pathname).toBe('/'));
+});
+
+test('load failure offers a retry', async () => {
+  offline = true;
+  window.history.replaceState(null, '', '/team');
+  render(<App />);
+  await screen.findByText('Could not reach the server. Try again.');
+  offline = false; click('Try again');
+  await screen.findByRole('heading', { name: 'Team', level: 1 });
   click('Log out'); expect(auth.signOut).toHaveBeenCalled();
 });
 
-test('recruiter: can leave, sees no owner controls', async () => {
-  role = 'recruiter';
-  render(<App />);
-  await screen.findByText(/recruiter at Acme/);
-  for (const name of ['Make owner', 'Remove', 'Revoke', 'Rename', 'Save invitation']) expect(screen.queryByRole('button', { name })).toBeNull();
-  click('Leave organisation'); await sent('POST /api/organisation/leave');
+test('without an organisation, team and settings redirect home', async () => {
+  role = null;
+  for (const path of ['/team', '/settings']) {
+    await open(path, 'Workspace');
+    expect(window.location.pathname).toBe('/');
+    expect(screen.queryByRole('link', { name: 'Team' })).toBeNull();
+    cleanup();
+  }
 });
 
 test('no organisation: can join an invitation or create one', async () => {
