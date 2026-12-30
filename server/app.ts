@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler } from 'express';
 import { health } from './routes/health';
+import { jobs } from './routes/jobs';
 import { me } from './routes/me';
 import { organisation } from './routes/organisation';
 
@@ -13,6 +14,7 @@ export function createApi() {
   app.use(express.json({ limit: '100kb' }));
   app.use('/api/health', health);
   app.use('/api/me', me);
+  app.use('/api/jobs', jobs);
   app.use('/api/organisation', organisation);
   app.use('/api', (_req, res) => { res.status(404).json({ error: 'Not found' }); });
   // Never send stack traces to the browser.

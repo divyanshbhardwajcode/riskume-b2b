@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 export const stub = `
   do $$ begin create role anon; exception when duplicate_object then null; end $$;
@@ -10,5 +10,7 @@ export const stub = `
   -- Supabase grants new objects to these roles by default; the migration must revoke that.
   alter default privileges in schema public grant all on tables to anon, authenticated;
   alter default privileges in schema public grant execute on functions to anon, authenticated;`;
-export const migration = () => readFileSync('supabase/migrations/001_organisations.sql', 'utf8');
+export const migration = (only?: string) => readdirSync('supabase/migrations').sort()
+  .filter((f) => !only || f.startsWith(only))
+  .map((f) => readFileSync(`supabase/migrations/${f}`, 'utf8')).join('\n');
 export const id = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;

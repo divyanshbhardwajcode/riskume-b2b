@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import { migration } from './helpers';
 import { beforeAll, describe, expect, test } from 'vitest';
 
 // Real Postgres with a minimal stand-in for Supabase's auth schema.
@@ -21,7 +21,7 @@ beforeAll(async () => {
     create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz, raw_user_meta_data jsonb, deleted_at timestamptz);
     create function auth.uid() returns uuid language sql as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
     grant usage on schema auth, public to authenticated, anon;`);
-  await db.exec(readFileSync('supabase/migrations/001_organisations.sql', 'utf8'));
+  await db.exec(migration());
   await signUp(A, 'a@acme.test', 'Acme');
   await as(A, 'select ensure_membership()');
   await as(A, `select create_invitation('b@acme.test')`);

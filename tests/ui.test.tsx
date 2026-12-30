@@ -170,3 +170,225 @@ test('routing: guards, unknown addresses, and no redirect while the login is loa
     cleanup();
   }
 });
+
+test('jobs: empty list, then creating a draft sends the form', async () => {
+  const base = globalThis.fetch;
+  const job = { id: 'j1', title: 'Dev', description: '', experience: '', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:00.000Z' };
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (!url.startsWith('/api/jobs')) return base(url, init);
+    requests.push(`${init.method ?? 'GET'} ${url}`);
+    return new Response(JSON.stringify({ data: url === '/api/jobs' && init.method === 'GET' ? [] : job }));
+  });
+  await open('/jobs', 'Jobs');
+  await screen.findByText(/No jobs yet/);
+  fireEvent.click(screen.getByRole('link', { name: 'New job' }));
+  fill(/Job title/, 'Dev'); click('Save draft');
+  await screen.findByText('Draft saved.');
+  await screen.findByText('Status: Draft');
+  expect(requests).toContain('POST /api/jobs');
+  click('Delete job'); await sent('DELETE /api/jobs/j1');
+});
+
+test('jobs: an approved job is locked; only the owner can return it to draft; failed save keeps edits', async () => {
+  const base = globalThis.fetch;
+  let status = 'active';
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (!url.startsWith('/api/jobs')) return base(url, init);
+    if (init.method === 'PATCH' && String(init.body).includes('title')) return new Response('{"error":"Someone else changed this job."}', { status: 409 });
+    if (init.method === 'PATCH') status = 'draft';
+    return new Response(JSON.stringify({ data: { id: 'j1', title: 'Dev', description: '', experience: '', department: '', employment_type: null, status, updated_at: status } }));
+  });
+  role = 'recruiter';
+  await open('/jobs/j1', 'Dev');
+  expect(screen.getByLabelText(/Job title/).matches(':disabled')).toBe(true);
+  expect(button('Return to draft')).toBeNull();
+  expect(button('Delete job')).toBeNull();
+  expect(screen.getByText(/Only the owner can return it to draft/)).toBeTruthy();
+  cleanup();
+
+  role = 'owner';
+  await open('/jobs/j1', 'Dev');
+  expect(screen.getByLabelText(/Job title/).matches(':disabled')).toBe(true);
+  click('Return to draft');
+  await screen.findByText('Status: Draft');
+  fill(/Job title/, 'My edit'); click('Save changes');
+  await screen.findByText('Someone else changed this job.');
+  expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('My edit');
+});
+
+test('jobs: closed jobs are locked and only owners can reopen them', async () => {
+  const base = globalThis.fetch;
+  let status = 'draft';
+  let seq = 1;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (!url.startsWith('/api/jobs')) return base(url, init);
+    if (init.method === 'PATCH') status = JSON.parse(String(init.body)).status ?? status;
+    return new Response(JSON.stringify({
+      data: { id: 'j1', title: 'Dev', description: '', experience: '', department: '', employment_type: null, status, updated_at: `2026-01-01T00:00:0${seq++}.000Z` },
+    }));
+  });
+  await open('/jobs/j1', 'Dev');
+  const cleanEvent = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(cleanEvent);
+  expect(cleanEvent.defaultPrevented).toBe(false);
+
+  click('Close job');
+  await screen.findByText('Status: Closed');
+  expect(screen.getByLabelText(/Job title/).matches(':disabled')).toBe(true);
+  expect(screen.getByLabelText(/Job description/).matches(':disabled')).toBe(true);
+  click('Reopen as draft');
+  await screen.findByText('Status: Draft');
+  expect(screen.getByLabelText(/Job title/).matches(':disabled')).toBe(false);
+
+  fill(/Job title/, 'Unsaved title');
+  const dirtyEvent = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirtyEvent);
+  expect(dirtyEvent.defaultPrevented).toBe(true);
+
+  const confirmMock = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirmMock);
+  fireEvent.click(screen.getByRole('link', { name: 'Back to jobs' }));
+  await waitFor(() => expect(confirmMock).toHaveBeenCalled());
+  expect(window.location.pathname).toBe('/jobs/j1');
+  expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('Unsaved title');
+  cleanup();
+
+  status = 'closed';
+  role = 'recruiter';
+  await open('/jobs/j1', 'Dev');
+  expect(screen.getByLabelText(/Job title/).matches(':disabled')).toBe(true);
+  expect(button('Reopen as draft')).toBeNull();
+  expect(button('Close job')).toBeNull();
+  expect(button('Delete job')).toBeNull();
+  expect(screen.getByText(/Only the owner can reopen it as a draft/)).toBeTruthy();
+});
+
+test('jobs: sidebar navigation and browser back protect unsaved edits while clean forms navigate freely', async () => {
+  const base = globalThis.fetch;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (!url.startsWith('/api/jobs')) return base(url, init);
+    if (url === '/api/jobs' && init.method === 'GET') return new Response(JSON.stringify({ data: [] }));
+    if (url === '/api/jobs' && init.method === 'POST') {
+      return new Response(JSON.stringify({
+        data: { id: 'j2', title: 'Created', description: '', experience: '', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:02.000Z' },
+      }));
+    }
+    return new Response(JSON.stringify({
+      data: { id: 'j1', title: 'Dev', description: '', experience: '', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:01.000Z' },
+    }));
+  });
+
+  // Clean form navigates to every sidebar link without prompting.
+  for (const [linkName, expectedPath] of [['Workspace', '/'], ['Team', '/team'], ['Settings', '/settings'], ['Jobs', '/jobs']] as const) {
+    const confirmMock = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirmMock);
+    await open('/jobs/j1', 'Dev');
+    fireEvent.click(screen.getByRole('link', { name: linkName }));
+    await waitFor(() => expect(window.location.pathname).toBe(expectedPath));
+    expect(confirmMock, `clean navigation to ${linkName}`).not.toHaveBeenCalled();
+    cleanup();
+  }
+
+  // Dirty form prompts on every sidebar link; cancel stays and keeps edits, confirm navigates.
+  for (const [linkName, expectedPath] of [['Workspace', '/'], ['Team', '/team'], ['Settings', '/settings'], ['Jobs', '/jobs']] as const) {
+    await open('/jobs/j1', 'Dev');
+    fill(/Job title/, 'Unsaved change');
+    const cancelMock = vi.fn(() => false);
+    vi.stubGlobal('confirm', cancelMock);
+    fireEvent.click(screen.getByRole('link', { name: linkName }));
+    await waitFor(() => expect(cancelMock).toHaveBeenCalledTimes(1));
+    expect(window.location.pathname).toBe('/jobs/j1');
+    expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('Unsaved change');
+
+    const okMock = vi.fn(() => true);
+    vi.stubGlobal('confirm', okMock);
+    fireEvent.click(screen.getByRole('link', { name: linkName }));
+    await waitFor(() => expect(window.location.pathname).toBe(expectedPath));
+    expect(okMock).toHaveBeenCalledTimes(1);
+    cleanup();
+  }
+
+  // Browser back navigation warns when dirty and cancelling preserves route and edits.
+  window.history.replaceState(null, '', '/jobs');
+  render(<App />);
+  await screen.findByRole('heading', { name: 'Jobs', level: 1 });
+  fireEvent.click(screen.getByRole('link', { name: 'New job' }));
+  await screen.findByRole('heading', { name: 'New job', level: 1 });
+  fill(/Job title/, 'Draft in progress');
+  const backCancel = vi.fn(() => false);
+  vi.stubGlobal('confirm', backCancel);
+  window.history.back();
+  await waitFor(() => expect(backCancel).toHaveBeenCalled());
+  await waitFor(() => expect(window.location.pathname).toBe('/jobs/new'));
+  expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('Draft in progress');
+
+  // Saving a new draft clears dirty state and redirects without prompting.
+  const saveConfirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', saveConfirm);
+  click('Save draft');
+  await screen.findByText('Draft saved.');
+  expect(window.location.pathname).toBe('/jobs/j2');
+  expect(saveConfirm).not.toHaveBeenCalled();
+});
+
+test('jobs: list failure retries, new job keeps input on error, and cancel reload keeps edits', async () => {
+  const base = globalThis.fetch;
+  let failList = true;
+  let failReload = true;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (!url.startsWith('/api/jobs')) return base(url, init);
+    if (url === '/api/jobs' && init.method === 'GET') {
+      if (failList) { failList = false; return new Response('{"error":"Server busy"}', { status: 500 }); }
+      return new Response(JSON.stringify({ data: [{ id: 'j1', title: 'Dev', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:00.000Z' }] }));
+    }
+    if (url === '/api/jobs' && init.method === 'POST') return new Response('{"error":"Enter a job title"}', { status: 400 });
+    if (init.method === 'PATCH' && failReload) { failReload = false; return new Response('{"error":"Conflict"}', { status: 409 }); }
+    return new Response(JSON.stringify({ data: { id: 'j1', title: 'Saved', description: '', experience: '', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:01.000Z' } }));
+  });
+  await open('/jobs', 'Jobs');
+  await screen.findByText('Server busy');
+  click('Try again');
+  await screen.findByRole('link', { name: 'Dev' });
+  fireEvent.click(screen.getByRole('link', { name: 'New job' }));
+  fill(/Job title/, 'Kept title'); click('Save draft');
+  await screen.findByText('Enter a job title');
+  expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('Kept title');
+  cleanup();
+
+  await open('/jobs/j1', 'Saved');
+  fill(/Job title/, 'Draft edit'); click('Save changes');
+  await screen.findByText('Conflict');
+  vi.stubGlobal('confirm', () => false);
+  click('Reload job');
+  expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('Draft edit');
+  vi.stubGlobal('confirm', () => true);
+  click('Reload job');
+  await waitFor(() => expect((screen.getByLabelText(/Job title/) as HTMLInputElement).value).toBe('Saved'));
+});
+
+test('jobs: navigating between jobs clears messages and ignores stale responses', async () => {
+  const base = globalThis.fetch;
+  let resolveJ1!: (r: Response) => void;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (url === '/api/jobs/j1') return new Promise<Response>((r) => { resolveJ1 = r; });
+    if (url === '/api/jobs/j2') {
+      return new Response(JSON.stringify({
+        data: { id: 'j2', title: 'Job Two', description: '', experience: '', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:02.000Z' },
+      }));
+    }
+    return base(url, init);
+  });
+  window.history.replaceState(null, '', '/jobs/j1');
+  const { rerender } = render(<App />);
+  await waitFor(() => expect(resolveJ1).toBeDefined());
+  window.history.pushState(null, '', '/jobs/j2');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  rerender(<App />);
+  await screen.findByRole('heading', { name: 'Job Two', level: 1 });
+  resolveJ1(new Response(JSON.stringify({
+    data: { id: 'j1', title: 'Stale Job One', description: '', experience: '', department: '', employment_type: null, status: 'draft', updated_at: '2026-01-01T00:00:01.000Z' },
+  })));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(screen.getByRole('heading', { name: 'Job Two', level: 1 })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Stale Job One' })).toBeNull();
+});

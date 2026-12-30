@@ -18,6 +18,7 @@ type Account = {
   busy: boolean;
   notice: Notice;
   clearNotice: () => void;
+  api: (path: string, method?: string, body?: unknown) => Promise<any>;
   reload: () => Promise<void>;
   act: (path: string, method: string, success: string, body?: unknown) => Promise<boolean>;
 };
@@ -87,7 +88,7 @@ export function AccountProvider({ session, children }: { session: Session; child
   }
 
   return (
-    <Context.Provider value={{ email: session.user?.email ?? '', me, members, loadError, busy, notice, clearNotice, reload, act }}>
+    <Context.Provider value={{ email: session.user?.email ?? '', me, members, loadError, busy, notice, clearNotice, api, reload, act }}>
       {children}
     </Context.Provider>
   );

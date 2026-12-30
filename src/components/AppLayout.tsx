@@ -22,8 +22,9 @@ export function AppLayout() {
     <div className="min-h-screen md:flex">
       <header className="flex flex-wrap items-center gap-4 border-b border-gray-300 p-4 md:w-56 md:flex-col md:items-start md:border-r md:border-b-0">
         <p className="text-xl font-semibold">Risk-Ume</p>
-        <nav aria-label="Main" className="flex gap-4 md:flex-col md:gap-2">
+        <nav aria-label="Main" className="flex flex-wrap gap-4 md:flex-col md:gap-2">
           <NavLink to="/" end className={navClass}>Workspace</NavLink>
+          {member && <NavLink to="/jobs" className={navClass}>Jobs</NavLink>}
           {member && <NavLink to="/team" className={navClass}>Team</NavLink>}
           {member && <NavLink to="/settings" className={navClass}>Settings</NavLink>}
         </nav>
